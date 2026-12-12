@@ -1,0 +1,79 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+**/.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ / Android Studio / VS Code
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Flutter / Dart / Pub
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.fvm/
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication & obfuscation
+app.*.symbols
+app.*.map.json
+
+# Android / Gradle build & signing secrets
+android/.gradle/
+android/.kotlin/
+android/.cxx/
+android/build/
+android/captures/
+android/app/debug/
+android/app/profile/
+android/app/release/
+android/app/build/
+*.jks
+*.keystore
+android/key.properties
+android/app/upload-keystore.jks
+android/app/google-services.json
+
+# iOS Pods, symlinks & signing / Firebase secrets
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+ios/Flutter/ephemeral/
+ios/Runner/GoogleService-Info.plist
+ios/ExportOptions.plist
+*.p12
+*.mobileprovision
+
+# Widget preview
+.widget_preview/
+
+# Local reference website repository & temporary staging folders
+/Ai_Mentor/
+/Ai_Mentor/*
+/_Ai_Mentor_repo/
+/temp/
+/temp/*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example

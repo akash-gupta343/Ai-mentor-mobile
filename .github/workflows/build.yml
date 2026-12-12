@@ -1,0 +1,332 @@
+# AI Mentor Mobile App — Android & iOS Release Pipeline
+#
+# Required / Optional GitHub Repository Secrets & Variables (Settings -> Secrets and variables -> Actions):
+#
+# [App Runtime / API]
+#   API_BASE_URL                    - Public HTTPS backend base URL (e.g. https://api.example.com)
+#   RAZORPAY_KEY_ID                 - Public Razorpay key id (rzp_live_... or rzp_test_...)
+#   FIREBASE_API_KEY                - Optional Firebase Web/Mobile API key (--dart-define)
+#   FIREBASE_APP_ID                 - Optional Firebase App ID (--dart-define)
+#   FIREBASE_MESSAGING_SENDER_ID    - Optional Firebase Sender ID (--dart-define)
+#   FIREBASE_PROJECT_ID             - Optional Firebase Project ID (--dart-define)
+#
+# [Android Signing & Firebase]
+#   SIGNING_KEY                     - Base64-encoded release keystore (.jks / .keystore)
+#   ALIAS                           - Android keystore alias (keyAlias)
+#   KEY_STORE_PASSWORD              - Keystore password (storePassword)
+#   KEY_PASSWORD                    - Key password (keyPassword)
+#   GOOGLE_SERVICES_JSON_BASE64     - Base64-encoded android/app/google-services.json
+#
+# [iOS Signing & Firebase]
+#   GOOGLE_SERVICE_INFO_PLIST_BASE64 - Base64-encoded ios/Runner/GoogleService-Info.plist
+#   IOS_CERTIFICATE_BASE64          - Base64-encoded Apple Distribution certificate (.p12)
+#   IOS_CERTIFICATE_PASSWORD        - Password for the .p12 certificate
+#   IOS_PROVISION_PROFILE_BASE64    - Base64-encoded .mobileprovision file
+#   IOS_EXPORT_OPTIONS_PLIST_BASE64 - Base64-encoded ExportOptions.plist for flutter build ipa
+
+name: Mobile App Build
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_CHANNEL: "stable"
+  JAVA_VERSION: "21"
+  JAVA_DISTRIBUTION: "temurin"
+  GRADLE_OPTS: >-
+    -Dorg.gradle.daemon=false
+    -Dorg.gradle.parallel=true
+    -Dorg.gradle.caching=true
+    -Dorg.gradle.vfs.watch=false
+
+jobs:
+  test:
+    name: Flutter Unit & Widget Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Run Flutter Tests
+        run: NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost flutter test --no-pub
+
+  build-android:
+    name: Build Android Installers (APK & AAB)
+    needs: [test]
+    runs-on: ubuntu-latest
+    env:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      ALIAS: ${{ secrets.ALIAS }}
+      KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+      API_BASE_URL: ${{ secrets.API_BASE_URL || vars.API_BASE_URL || 'https://api.example.com' }}
+      RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+      FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+      FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+      FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.FIREBASE_MESSAGING_SENDER_ID }}
+      FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Decode Firebase Config (google-services.json)
+        if: env.GOOGLE_SERVICES_JSON_BASE64 != ''
+        run: echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+        shell: bash
+
+      - name: Configure Android Release Keystore
+        if: github.event_name != 'pull_request' && env.SIGNING_KEY != ''
+        run: |
+          set -euo pipefail
+          echo "$SIGNING_KEY" | base64 --decode > android/app/upload-keystore.jks
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n' \
+            "$KEY_STORE_PASSWORD" "$KEY_PASSWORD" "$ALIAS" > android/key.properties
+        shell: bash
+
+      - name: Build Android Release APK & App Bundle
+        run: |
+          set -euo pipefail
+          DART_DEFINES=(
+            "--dart-define=API_BASE_URL=${API_BASE_URL}"
+            "--dart-define=RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID}"
+            "--dart-define=FIREBASE_API_KEY=${FIREBASE_API_KEY}"
+            "--dart-define=FIREBASE_APP_ID=${FIREBASE_APP_ID}"
+            "--dart-define=FIREBASE_MESSAGING_SENDER_ID=${FIREBASE_MESSAGING_SENDER_ID}"
+            "--dart-define=FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}"
+          )
+          flutter build apk --release "${DART_DEFINES[@]}"
+          flutter build apk --release --split-per-abi "${DART_DEFINES[@]}"
+          flutter build appbundle --release "${DART_DEFINES[@]}"
+        shell: bash
+
+      - name: Cleanup Sensitive Files
+        if: always()
+        run: rm -f android/app/upload-keystore.jks android/key.properties android/app/google-services.json
+
+      - name: Upload Android Release APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apks
+          path: build/app/outputs/flutter-apk/*.apk
+          retention-days: 30
+
+      - name: Upload Android App Bundle (AAB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-aab
+          path: build/app/outputs/bundle/release/*.aab
+          retention-days: 30
+
+  build-ios:
+    name: Build iOS Installer (IPA)
+    needs: [test]
+    runs-on: macos-latest
+    env:
+      GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+      IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+      IOS_EXPORT_OPTIONS_PLIST_BASE64: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 }}
+      API_BASE_URL: ${{ secrets.API_BASE_URL || vars.API_BASE_URL || 'https://api.example.com' }}
+      RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+      FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+      FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+      FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.FIREBASE_MESSAGING_SENDER_ID }}
+      FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+
+      - name: Install Flutter & CocoaPods Dependencies
+        run: |
+          flutter pub get
+          cd ios && pod install --repo-update
+
+      - name: Decode Firebase Config (GoogleService-Info.plist)
+        if: env.GOOGLE_SERVICE_INFO_PLIST_BASE64 != ''
+        run: echo "$GOOGLE_SERVICE_INFO_PLIST_BASE64" | base64 --decode > ios/Runner/GoogleService-Info.plist
+        shell: bash
+
+      - name: Install Apple Signing Certificate & Provisioning Profile
+        if: github.event_name != 'pull_request' && env.IOS_CERTIFICATE_BASE64 != '' && env.IOS_PROVISION_PROFILE_BASE64 != '' && env.IOS_EXPORT_OPTIONS_PLIST_BASE64 != ''
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -base64 24)"
+          CERT_PATH="$RUNNER_TEMP/dist_cert.p12"
+          PP_PATH="$RUNNER_TEMP/profile.mobileprovision"
+
+          echo "$IOS_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$PP_PATH"
+          echo "$IOS_EXPORT_OPTIONS_PLIST_BASE64" | base64 --decode > ios/ExportOptions.plist
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PP_PATH")")
+          cp "$PP_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+        shell: bash
+
+      - name: Build Signed iOS IPA
+        if: github.event_name != 'pull_request' && env.IOS_CERTIFICATE_BASE64 != '' && env.IOS_PROVISION_PROFILE_BASE64 != '' && env.IOS_EXPORT_OPTIONS_PLIST_BASE64 != ''
+        run: |
+          set -euo pipefail
+          flutter build ipa --release \
+            --export-options-plist=ios/ExportOptions.plist \
+            --dart-define="API_BASE_URL=${API_BASE_URL}" \
+            --dart-define="RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID}" \
+            --dart-define="FIREBASE_API_KEY=${FIREBASE_API_KEY}" \
+            --dart-define="FIREBASE_APP_ID=${FIREBASE_APP_ID}" \
+            --dart-define="FIREBASE_MESSAGING_SENDER_ID=${FIREBASE_MESSAGING_SENDER_ID}" \
+            --dart-define="FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}"
+        shell: bash
+
+      - name: Build Unsigned iOS Archive IPA (Fallback)
+        if: github.event_name == 'pull_request' || env.IOS_CERTIFICATE_BASE64 == '' || env.IOS_PROVISION_PROFILE_BASE64 == '' || env.IOS_EXPORT_OPTIONS_PLIST_BASE64 == ''
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign \
+            --dart-define="API_BASE_URL=${API_BASE_URL}" \
+            --dart-define="RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID}" \
+            --dart-define="FIREBASE_API_KEY=${FIREBASE_API_KEY}" \
+            --dart-define="FIREBASE_APP_ID=${FIREBASE_APP_ID}" \
+            --dart-define="FIREBASE_MESSAGING_SENDER_ID=${FIREBASE_MESSAGING_SENDER_ID}" \
+            --dart-define="FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}"
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa && zip -r -q ai_mentor-unsigned.ipa Payload
+          rm -rf Payload
+        shell: bash
+
+      - name: Cleanup Sensitive iOS Files
+        if: always()
+        run: |
+          rm -f ios/ExportOptions.plist ios/Runner/GoogleService-Info.plist
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true
+
+      - name: Upload iOS Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-release-ipa
+          path: build/ios/ipa/*.ipa
+          retention-days: 30
+
+  release:
+    name: Draft GitHub Release
+    needs: [build-android, build-ios]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Read App Version from pubspec.yaml
+        id: version
+        run: |
+          set -euo pipefail
+          RAW_VERSION=$(grep '^version:' pubspec.yaml | head -1 | sed 's/version:[[:space:]]*//')
+          VERSION="${RAW_VERSION%%+*}"
+          if [ -z "$VERSION" ]; then
+            echo "ERROR: could not read version from pubspec.yaml"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: v$VERSION"
+        shell: bash
+
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Stage Installer Files
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          find artifacts/android-release-apks -type f -name '*.apk' -exec cp {} release-files/ \; 2>/dev/null || true
+          find artifacts/android-release-aab -type f -name '*.aab' -exec cp {} release-files/ \; 2>/dev/null || true
+          find artifacts/ios-release-ipa -type f -name '*.ipa' -exec cp {} release-files/ \; 2>/dev/null || true
+
+          if [ -z "$(ls -A release-files/ 2>/dev/null)" ]; then
+            echo "ERROR: No installer files found to stage!"
+            exit 1
+          fi
+          ls -lh release-files/
+        shell: bash
+
+      - name: Create or Update Draft Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Draft release $TAG already exists — replacing assets..."
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            echo "Creating new draft release $TAG..."
+            gh release create "$TAG" \
+              --draft \
+              --title "AI Mentor v$VERSION" \
+              --generate-notes \
+              release-files/*
+          fi
+        shell: bash
